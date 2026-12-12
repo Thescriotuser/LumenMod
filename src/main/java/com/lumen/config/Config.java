@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.lumen.module.Module;
 import com.lumen.module.Modules;
+import com.lumen.module.Setting;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.nio.file.Files;
@@ -17,6 +18,7 @@ public final class Config {
     public static class Waypoint { public String name; public double x, y, z; public String dim; }
     private static class Data {
         Map<String, Boolean> modules = new HashMap<>();
+        Map<String, Double> settings = new HashMap<>();
         List<Waypoint> waypoints = new ArrayList<>();
     }
 
@@ -31,18 +33,26 @@ public final class Config {
                 Data d = GSON.fromJson(Files.readString(file()), Data.class);
                 if (d != null) data = d;
                 if (data.modules == null) data.modules = new HashMap<>();
+                if (data.settings == null) data.settings = new HashMap<>();
                 if (data.waypoints == null) data.waypoints = new ArrayList<>();
             }
         } catch (Exception ignored) { }
         for (Module m : Modules.ALL) {
             Boolean b = data.modules.get(m.name);
             if (b != null) m.setEnabled(b);
+            for (Setting st : m.settings) {
+                Double d = data.settings.get(m.name + "." + st.name);
+                if (d != null) st.setRaw(d);
+            }
         }
     }
 
     public static void save() {
         try {
-            for (Module m : Modules.ALL) data.modules.put(m.name, m.isEnabled());
+            for (Module m : Modules.ALL) {
+                data.modules.put(m.name, m.isEnabled());
+                for (Setting st : m.settings) data.settings.put(m.name + "." + st.name, st.raw());
+            }
             Files.writeString(file(), GSON.toJson(data));
         } catch (Exception ignored) { }
     }

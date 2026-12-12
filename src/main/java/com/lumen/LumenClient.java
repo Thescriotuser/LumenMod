@@ -5,12 +5,14 @@ import com.lumen.config.Config;
 import com.lumen.gui.ClickGui;
 import com.lumen.module.Modules;
 import com.lumen.render.Overlay;
+import com.lumen.render.Stats;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -24,8 +26,8 @@ import java.util.HashSet;
 import java.util.Set;
 
 public class LumenClient implements ClientModInitializer {
-    private static boolean prevKey;
-    private static boolean fullbrightApplied;
+    private static boolean prevKey, fullbrightApplied, sprintForced, deathHandled;
+    private static Integer zoomBackup;
     private static final Set<Integer> glowed = new HashSet<>();
 
     @Override
@@ -58,8 +60,20 @@ public class LumenClient implements ClientModInitializer {
                 }))));
     }
 
+    private static ParticleOptions particle(int i) {
+        return switch (i) {
+            case 1 -> ParticleTypes.FLAME;
+            case 2 -> ParticleTypes.SOUL_FIRE_FLAME;
+            case 3 -> ParticleTypes.HAPPY_VILLAGER;
+            case 4 -> ParticleTypes.CRIT;
+            default -> ParticleTypes.END_ROD;
+        };
+    }
+
     private static void tick(Minecraft mc) {
-        // Right Shift: polled directly so it works regardless of key-binding API changes.
+        Stats.tick(mc);
+
+        // Right Shift opens/closes the GUI (polled directly: independent of key-binding API changes)
         long win = GLFW.glfwGetCurrentContext();
         boolean down = win != 0 && GLFW.glfwGetKey(win, GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS;
         if (down && !prevKey) {
@@ -68,9 +82,9 @@ public class LumenClient implements ClientModInitializer {
         }
         prevKey = down;
 
-        if (mc.level == null || mc.player == null) { glowed.clear(); fullbrightApplied = false; return; }
+        if (mc.level == null || mc.player == null) { glowed.clear(); fullbrightApplied = false; zoomBackup = null; return; }
 
-        // Fullbright: client-side night vision, refreshed before it can start flickering
+        // Fullbright: hidden client-side night vision, refreshed before it can flicker
         if (Modules.FULLBRIGHT.isEnabled()) {
             MobEffectInstance cur = mc.player.getEffect(MobEffects.NIGHT_VISION);
             if (cur == null || cur.getDuration() < 400) {
@@ -81,6 +95,40 @@ public class LumenClient implements ClientModInitializer {
             mc.player.removeEffect(MobEffects.NIGHT_VISION);
             fullbrightApplied = false;
         }
+
+        // Toggle sprint: hold the vanilla sprint key for you while moving forward
+        if (Modules.SPRINT.isEnabled() && mc.screen == null && mc.options.keyUp.isDown()) {
+            mc.options.keySprint.setDown(true);
+            sprintForced = true;
+        } else if (sprintForced) {
+            mc.options.keySprint.setDown(false);
+            sprintForced = false;
+        }
+
+        // Smooth zoom (hold C)
+        boolean zoomHeld = Modules.ZOOM.isEnabled() && mc.screen == null && win != 0
+                && GLFW.glfwGetKey(win, GLFW.GLFW_KEY_C) == GLFW.GLFW_PRESS;
+        int curFov = mc.options.fov().get();
+        if (zoomHeld) {
+            if (zoomBackup == null) zoomBackup = curFov;
+            int target = (int) Modules.ZOOM.get("FOV").number();
+            int next = (int) Math.round(curFov + (target - curFov) * 0.35);
+            if (next == curFov && curFov != target) next += Integer.compare(target, curFov);
+            mc.options.fov().set(next);
+        } else if (zoomBackup != null) {
+            int next = (int) Math.round(curFov + (zoomBackup - curFov) * 0.35);
+            if (next == curFov && curFov != zoomBackup) next += Integer.compare(zoomBackup, curFov);
+            mc.options.fov().set(next);
+            if (next == zoomBackup) zoomBackup = null;
+        }
+
+        // Death waypoint
+        if (!mc.player.isAlive()) {
+            if (Modules.DEATH_WP.isEnabled() && !deathHandled) {
+                Config.addWaypoint("Death", mc.player.getX(), mc.player.getY(), mc.player.getZ(), mc.level.dimension().toString());
+                deathHandled = true;
+            }
+        } else deathHandled = false;
 
         // Glow outlines (client-side glowing flag; vanilla draws it through walls)
         if (Modules.GLOW.isEnabled()) {
@@ -93,14 +141,28 @@ public class LumenClient implements ClientModInitializer {
             glowed.clear();
         }
 
-        // Particle helix
+        // Particles
         if (Modules.PARTICLES.isEnabled()) {
             long t = mc.level.getGameTime();
-            double ang = t * 0.25, y = mc.player.getY() + (t % 40) / 40.0 * 1.9;
-            for (int k = 0; k < 2; k++) {
-                double a = ang + k * Math.PI;
-                mc.level.addParticle(ParticleTypes.END_ROD,
-                    mc.player.getX() + Math.cos(a) * 0.8, y, mc.player.getZ() + Math.sin(a) * 0.8, 0, 0.01, 0);
+            ParticleOptions type = particle(Modules.PARTICLES.get("Type").index());
+            int style = Modules.PARTICLES.get("Style").index();
+            double px = mc.player.getX(), py = mc.player.getY(), pz = mc.player.getZ();
+            if (style == 0) {
+                double ang = t * 0.25, y = py + (t % 40) / 40.0 * 1.9;
+                for (int k = 0; k < 2; k++) {
+                    double a = ang + k * Math.PI;
+                    mc.level.addParticle(type, px + Math.cos(a) * 0.8, y, pz + Math.sin(a) * 0.8, 0, 0.01, 0);
+                }
+            } else if (style == 1) {
+                for (int k = 0; k < 3; k++) {
+                    double a = t * 0.3 + k * (Math.PI * 2 / 3);
+                    mc.level.addParticle(type, px + Math.cos(a) * 0.45, py + mc.player.getBbHeight() + 0.25, pz + Math.sin(a) * 0.45, 0, 0, 0);
+                }
+            } else {
+                for (int k = 0; k < 2; k++) {
+                    double a = Math.random() * Math.PI * 2, r = 0.5 + Math.random() * 0.7;
+                    mc.level.addParticle(type, px + Math.cos(a) * r, py + Math.random() * 1.9, pz + Math.sin(a) * r, 0, 0.02, 0);
+                }
             }
         }
     }
